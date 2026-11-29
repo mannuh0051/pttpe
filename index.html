@@ -56,13 +56,21 @@
     el.className = 'status ' + type;
   }
 
+  // Turns any API error shape (string or object) into readable text
+  function errMsg(d, fallback) {
+    var e = d && (d.error || d.message);
+    if (!e) return fallback || 'Request failed';
+    if (typeof e === 'string') return e;
+    return e.message || JSON.stringify(e);
+  }
+
   async function pollStatus(txId) {
     var start = Date.now();
     while (Date.now() - start < 60000) {
       var res = await fetch('/api/check-payments?transactionId=' + encodeURIComponent(txId));
       if (!res.ok) {
         var err = await res.json().catch(function () { return {}; });
-        throw new Error(err.error || 'Status check failed');
+        throw new Error(errMsg(err, 'Status check failed'));
       }
       var data = await res.json();
       if (data.status === 'COMPLETED') return data;
@@ -99,7 +107,7 @@
         body: JSON.stringify({ phone: phone, amount: amount, reference: 'PAY-' + Date.now() })
       });
       var data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.message || 'STK push failed');
+      if (!res.ok) throw new Error(errMsg(data, 'STK push failed'));
       if (!data.transactionId) throw new Error('No transactionId returned');
 
       showStatus('Check your phone and enter your M-Pesa PIN...', 'pending');
