@@ -38,25 +38,41 @@
 </div>
 
 <script>
-  // Update button text when amount changes
+  /* ==========================================================
+     STK PUSH LOGIC
+     Legend:
+       [EDIT]  = change per website
+       [KEEP]  = identical on every website, do not touch
+     ========================================================== */
+
+  /* ---------- SECTION 1: UI SYNC ----------
+     [KEEP] Updates the button label as the amount changes.
+     [EDIT] Change 'KES' if you use another currency label. */
   document.getElementById('amount').addEventListener('input', function () {
     document.getElementById('payBtn').textContent = 'Pay KES ' + (this.value || 0);
   });
 
+  /* ---------- SECTION 2: HELPERS ---------- */
+
+  // [KEEP] Converts 0712345678 / +254712345678 / 712345678 -> 254712345678
+  // (the format Paylor/M-Pesa expects).
   function normalizePhone(raw) {
-    var p = raw.replace(/\D/g, '');
+    var p = raw.replace(/\D/g, '');            // strip spaces, +, dashes
     if (p.startsWith('0'))   p = '254' + p.slice(1);
     if (!p.startsWith('254')) p = '254' + p;
     return p;
   }
 
+  // [KEEP] Shows a message in the status box.
+  // type: 'pending' (yellow) | 'success' (green) | 'error' (red)
   function showStatus(msg, type) {
     var el = document.getElementById('status');
     el.textContent = msg;
     el.className = 'status ' + type;
   }
 
-  // Turns any API error shape (string or object) into readable text
+  // [KEEP] Turns any API error (string OR object) into readable text.
+  // Fixes the "[object Object]" display bug.
   function errMsg(d, fallback) {
     var e = d && (d.error || d.message);
     if (!e) return fallback || 'Request failed';
@@ -64,43 +80,56 @@
     return e.message || JSON.stringify(e);
   }
 
+  /* ---------- SECTION 3: POLLING ----------
+     [KEEP] After the STK prompt is sent, ask our backend every 2s
+     whether the customer has paid.
+     Stops when status is COMPLETED / FAILED / CANCELLED, or after 60s.
+     [EDIT] 60000 = max wait in ms, 2000 = interval in ms. */
   async function pollStatus(txId) {
     var start = Date.now();
-    while (Date.now() - start < 60000) {
+    while (Date.now() - start < 60000) {                       // [EDIT] timeout
       var res = await fetch('/api/check-payments?transactionId=' + encodeURIComponent(txId));
       if (!res.ok) {
         var err = await res.json().catch(function () { return {}; });
         throw new Error(errMsg(err, 'Status check failed'));
       }
       var data = await res.json();
-      if (data.status === 'COMPLETED') return data;
+      if (data.status === 'COMPLETED') return data;            // paid
       if (data.status === 'FAILED' || data.status === 'CANCELLED') {
         throw new Error(data.failureReason || data.message || 'Payment ' + data.status.toLowerCase());
       }
-      await new Promise(function (r) { setTimeout(r, 2000); });
+      await new Promise(function (r) { setTimeout(r, 2000); }); // [EDIT] interval
     }
     throw new Error('Timed out waiting for payment');
   }
 
+  /* ---------- SECTION 4: MAIN FLOW (runs on button click) ---------- */
   async function handlePay() {
     var phone = normalizePhone(document.getElementById('phone').value);
     var amount = Number(document.getElementById('amount').value);
     var btn = document.getElementById('payBtn');
 
+    // Step A: validate input
+    // [KEEP] Kenyan numbers: 2547XXXXXXXX or 2541XXXXXXXX
     if (!/^254[17]\d{8}$/.test(phone)) {
       showStatus('Enter a valid Kenyan phone number', 'error');
       return;
     }
+    // [EDIT] change the minimum (1) if your product has a higher minimum
     if (!amount || amount < 1) {
       showStatus('Enter a valid amount', 'error');
       return;
     }
 
+    // Step B: lock the button so the customer can't double-click
     btn.disabled = true;
     btn.textContent = 'Sending...';
     showStatus('Sending STK push to ' + phone.replace(/^254/, '0') + '...', 'pending');
 
     try {
+      // Step C: ask our backend (api/stk-push.js) to trigger the prompt.
+      // [EDIT] 'PAY-' is the reference prefix shown in your Paylor dashboard
+      //        (e.g. 'ORDER-', 'DONATE-'). Must be unique per payment.
       var res = await fetch('/api/stk-push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -110,13 +139,19 @@
       if (!res.ok) throw new Error(errMsg(data, 'STK push failed'));
       if (!data.transactionId) throw new Error('No transactionId returned');
 
+      // Step D: prompt is on the customer's phone, wait for the PIN
       showStatus('Check your phone and enter your M-Pesa PIN...', 'pending');
       var result = await pollStatus(data.transactionId);
+
+      // Step E: paid.
+      // [EDIT] THIS is where each website does its own thing after payment
+      //        (redirect, unlock download, save order, etc).
+      //        result.mpesaReceipt = M-Pesa receipt code.
       showStatus('Payment confirmed! Receipt: ' + (result.mpesaReceipt || 'N/A'), 'success');
     } catch (err) {
-      showStatus(err.message, 'error');
+      showStatus(err.message, 'error');      // [KEEP] shows any failure in red
     } finally {
-      btn.disabled = false;
+      btn.disabled = false;                  // [KEEP] always re-enable the button
       btn.textContent = 'Pay KES ' + amount;
     }
   }
