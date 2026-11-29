@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>M-Pesa Pay</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; display: flex; justify-content: center; padding: 40px 16px; }
+  .card { background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); padding: 32px 24px; max-width: 380px; width: 100%; }
+  h2 { text-align: center; margin-bottom: 4px; font-size: 1.3rem; }
+  .sub { text-align: center; color: #666; font-size: .85rem; margin-bottom: 20px; }
+  label { display: block; font-size: .82rem; font-weight: 600; margin-bottom: 4px; color: #333; }
+  input { width: 100%; padding: 10px 12px; border: 1.5px solid #ddd; border-radius: 8px; font-size: .95rem; margin-bottom: 14px; outline: none; }
+  input:focus { border-color: #4caf50; }
+  button { width: 100%; padding: 12px; border: none; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; background: #4caf50; color: #fff; }
+  button:disabled { background: #aaa; cursor: not-allowed; }
+  .status { margin-top: 16px; padding: 10px 12px; border-radius: 8px; font-size: .85rem; display: none; }
+  .status.pending { display: block; background: #fff8e1; color: #f57f17; }
+  .status.success { display: block; background: #e8f5e9; color: #2e7d32; }
+  .status.error { display: block; background: #ffebee; color: #c62828; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h2>M-Pesa Checkout</h2>
+  <p class="sub">Enter your details and pay via STK Push</p>
+
+  <label>Phone Number</label>
+  <input type="tel" id="phone" placeholder="0712345678" inputmode="numeric">
+
+  <label>Amount (KES)</label>
+  <input type="number" id="amount" min="1" value="10">
+
+  <button id="payBtn" onclick="handlePay()">Pay KES 10</button>
+
+  <div class="status" id="status"></div>
+</div>
+
+<script>
+  // Update button text when amount changes
+  document.getElementById('amount').addEventListener('input', function () {
+    document.getElementById('payBtn').textContent = 'Pay KES ' + (this.value || 0);
+  });
+
+  function normalizePhone(raw) {
+    var p = raw.replace(/\D/g, '');
+    if (p.startsWith('0'))   p = '254' + p.slice(1);
+    if (!p.startsWith('254')) p = '254' + p;
+    return p;
+  }
+
+  function showStatus(msg, type) {
+    var el = document.getElementById('status');
+    el.textContent = msg;
+    el.className = 'status ' + type;
+  }
+
+  async function pollStatus(txId) {
+    var start = Date.now();
+    while (Date.now() - start < 60000) {
+      var res = await fetch('/api/check-payments?transactionId=' + encodeURIComponent(txId));
+      if (!res.ok) {
+        var err = await res.json().catch(function () { return {}; });
+        throw new Error(err.error || 'Status check failed');
+      }
+      var data = await res.json();
+      if (data.status === 'COMPLETED') return data;
+      if (data.status === 'FAILED' || data.status === 'CANCELLED') {
+        throw new Error(data.failureReason || data.message || 'Payment ' + data.status.toLowerCase());
+      }
+      await new Promise(function (r) { setTimeout(r, 2000); });
+    }
+    throw new Error('Timed out waiting for payment');
+  }
+
+  async function handlePay() {
+    var phone = normalizePhone(document.getElementById('phone').value);
+    var amount = Number(document.getElementById('amount').value);
+    var btn = document.getElementById('payBtn');
+
+    if (!/^254[17]\d{8}$/.test(phone)) {
+      showStatus('Enter a valid Kenyan phone number', 'error');
+      return;
+    }
+    if (!amount || amount < 1) {
+      showStatus('Enter a valid amount', 'error');
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+    showStatus('Sending STK push to ' + phone.replace(/^254/, '0') + '...', 'pending');
+
+    try {
+      var res = await fetch('/api/stk-push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: phone, amount: amount, reference: 'PAY-' + Date.now() })
+      });
+      var data = await res.json();
+      if (!res.ok) throw new Error(data.error || data.message || 'STK push failed');
+      if (!data.transactionId) throw new Error('No transactionId returned');
+
+      showStatus('Check your phone and enter your M-Pesa PIN...', 'pending');
+      var result = await pollStatus(data.transactionId);
+      showStatus('Payment confirmed! Receipt: ' + (result.mpesaReceipt || 'N/A'), 'success');
+    } catch (err) {
+      showStatus(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Pay KES ' + amount;
+    }
+  }
+</script>
+</body>
+</html>
